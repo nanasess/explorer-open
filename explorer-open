@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Open Windows Explorer from WSL. Files are revealed (selected) in their folder.
+set -euo pipefail
+
+usage() {
+  cat <<'USAGE'
+Usage: explorer-open [PATH...]
+
+  explorer-open          open the current directory
+  explorer-open DIR      open DIR
+  explorer-open FILE     open the parent folder with FILE selected
+
+  explorer-open install --skills[=claude|agents] [--global]
+                         install the skill for coding agents into the current
+                         project, or into the home directory with --global
+USAGE
+}
+
+die() {
+  echo "explorer-open: $*" >&2
+  exit 1
+}
+
+install_skills() {
+  local agent=claude global=false arg base src dest
+  for arg in "$@"; do
+    case "$arg" in
+      --skills | --skills=claude) agent=claude ;;
+      --skills=agents) agent=agents ;;
+      -g | --global) global=true ;;
+      *) die "unknown option: $arg" ;;
+    esac
+  done
+
+  if [ "$global" = false ]; then
+    base=$PWD/.$agent
+  elif [ "$agent" = claude ]; then
+    base=${CLAUDE_CONFIG_DIR:-$HOME/.claude}
+  else
+    base=$HOME/.agents
+  fi
+
+  # Resolve symlinks: the command is usually linked from a directory on PATH
+  src=$(dirname "$(realpath "${BASH_SOURCE[0]}")")/skills/explorer-open
+  dest=$base/skills/explorer-open
+  [ -f "$src/SKILL.md" ] || die "skill not found: $src (keep the command in its clone and symlink it)"
+  [ ! -L "$dest" ] || die "$dest is a symlink managed by something else; not overwriting it"
+  mkdir -p "$dest"
+  install -m644 "$src/SKILL.md" "$dest/SKILL.md"
+  echo "Installed: $dest/SKILL.md"
+}
+
+# Only "install --skills" is a subcommand, so a path named "install" still opens
+if [ "${1-}" = install ] && [[ "${2-}" == --skills* ]]; then
+  shift
+  install_skills "$@"
+  exit 0
+fi
+
+case "${1-}" in
+  -h | --help)
+    usage
+    exit 0
+    ;;
+  --) shift ;;
+esac
+
+command -v wslpath >/dev/null || die "wslpath not found (this command only works inside WSL)"
+
+# powershell.exe is not on PATH when appendWindowsPath=false in /etc/wsl.conf
+powershell=$(command -v powershell.exe) ||
+  powershell=/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.exe
+[ -x "$powershell" ] || die "powershell.exe not found: $powershell"
+
+[ $# -gt 0 ] || set -- .
+for path in "$@"; do
+  [ -e "$path" ] || die "no such file or directory: $path"
+  arg="\"$(wslpath -w "$(realpath -- "$path")")\""
+  [ -d "$path" ] || arg="/select,$arg"
+  # Calling explorer.exe directly opens an unrelated folder when the path has
+  # spaces or commas, because of how WSL quotes arguments. Start it from
+  # PowerShell instead, and pass the path in an environment variable so that
+  # quotes and $ in file names are never parsed as code.
+  # shellcheck disable=SC2016
+  EXPLORER_OPEN_ARG="$arg" WSLENV=EXPLORER_OPEN_ARG "$powershell" -NoProfile -Command \
+    'Start-Process explorer.exe -ArgumentList $env:EXPLORER_OPEN_ARG' </dev/null
+done
